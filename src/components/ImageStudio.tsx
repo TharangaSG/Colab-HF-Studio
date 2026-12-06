@@ -36,7 +36,7 @@ const RESOLUTION_PRESETS: Array<{ label: string; w: number; h: number }> = [
   { label: "1216×832 (Landscape)", w: 1216, h: 832 },
 ];
 
-async function fileToResizedDataUrl(file: File, maxDim = 1536): Promise<string> {
+async function fileToResizedDataUrl(file: File, maxDim = 1280): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error("Could not read image file."));
@@ -56,7 +56,7 @@ async function fileToResizedDataUrl(file: File, maxDim = 1536): Promise<string> 
           return;
         }
         ctx.drawImage(img, 0, 0, w, h);
-        resolve(canvas.toDataURL("image/png"));
+        resolve(canvas.toDataURL("image/jpeg", 0.92));
       };
       img.src = String(reader.result);
     };
@@ -251,7 +251,7 @@ export function ImageStudio({
                   <input
                     id="img-cfg"
                     type="range"
-                    min={1}
+                    min={0}
                     max={15}
                     step={0.5}
                     value={config.guidanceScale}

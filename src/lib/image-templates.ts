@@ -45,6 +45,7 @@ def version_tuple(v):
     return tuple(nums[:3])
 
 REQUIRED = {
+    "torchvision": ("torchvision", (0, 0, 0)),
     "diffusers": ("diffusers>=0.34.0", (0, 34, 0)),
     "transformers": ("transformers>=4.51.0", (4, 51, 0)),
     "accelerate": ("accelerate>=0.34.0", (0, 34, 0)),
@@ -74,11 +75,20 @@ if missing_or_old:
     subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "-U", *missing_or_old])
     installed = missing_or_old
     importlib.invalidate_caches()
+    # Evict cached transformers/diffusers DummyObject stubs if torchvision or diffusers was newly installed
+    if any(p.startswith(("torchvision", "diffusers", "transformers")) for p in missing_or_old):
+        for mod_name in list(sys.modules.keys()):
+            if mod_name in ("transformers", "diffusers") or mod_name.startswith(("transformers.", "diffusers.")):
+                sys.modules.pop(mod_name, None)
 
-# Ensure ChromaPipeline is available for lodestones/Chroma1-HD (install diffusers from main if needed)
+# Ensure ChromaPipeline, ZImagePipeline, and QwenImageEditPlusPipeline are available
 try:
     import diffusers
-    if not hasattr(diffusers, "ChromaPipeline"):
+    if (
+        not hasattr(diffusers, "ChromaPipeline")
+        or not hasattr(diffusers, "ZImagePipeline")
+        or not hasattr(diffusers, "QwenImageEditPlusPipeline")
+    ):
         subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "-U", "git+https://github.com/huggingface/diffusers.git"])
         importlib.reload(diffusers)
         installed.append("diffusers@git")
@@ -335,7 +345,8 @@ else:
             from huggingface_hub import hf_hub_download
 
             cuda_ok = torch.cuda.is_available()
-            bf16_ok = cuda_ok and torch.cuda.is_bf16_supported()
+            # Strictly require Ampere+ (compute capability >= 8.0) for native BF16; T4 (7.5) emulates BF16 ~20x slower!
+            bf16_ok = cuda_ok and torch.cuda.get_device_capability(0)[0] >= 8
 
             class_name = ""
             model_index = {}
@@ -369,9 +380,19 @@ else:
                 if isinstance(comp_val, list) and len(comp_val) >= 2 and "t5tokenizer" in str(comp_val[1]).lower():
                     t5_tok_subfolders.append(comp_key)
 
-            is_large_dit = any(k in class_name.lower() or k in model_id.lower() for k in ("flux", "chroma", "sd3", "qwenimage"))
+            is_large_dit = any(
+                k in class_name.lower() or k in model_id.lower()
+                for k in ("flux", "chroma", "sd3", "qwenimage", "qwen-image", "zimage", "z-image", "shuttle")
+            )
+            requires_bf16_range = any(
+                k in class_name.lower() or k in model_id.lower()
+                for k in ("qwenimage", "qwen-image")
+            )
 
-            if quantization == "bf16" and bf16_ok:
+            if requires_bf16_range and cuda_ok:
+                # Qwen-Image / Qwen-Image-Edit activations exceed FP16 max (65504) -> NaN black images; must use BF16
+                torch_dtype = torch.bfloat16
+            elif quantization == "bf16" and bf16_ok:
                 torch_dtype = torch.bfloat16
             elif quantization == "fp16" and cuda_ok:
                 torch_dtype = torch.float16
@@ -459,6 +480,15 @@ else:
                     pipe.to("cuda")
 
             if hasattr(pipe, "vae") and pipe.vae is not None:
+                # Prevent FP16 VAE NaN overflow (solid black images) on SDXL / SD pipelines
+                if torch_dtype == torch.float16:
+                    if hasattr(pipe, "upcast_vae"):
+                        try:
+                            pipe.upcast_vae()
+                        except Exception:
+                            pass
+                    elif getattr(pipe.vae.config, "force_upcast", False):
+                        pipe.vae.to(dtype=torch.float32)
                 if hasattr(pipe.vae, "enable_slicing"):
                     pipe.vae.enable_slicing()
                 if hasattr(pipe.vae, "enable_tiling"):
@@ -601,23 +631,33 @@ else:
                 from diffusers import AutoPipelineForImage2Image
 
                 base_pipe = img_state["pipe"]
+                cls_name = type(base_pipe).__name__
+                is_dedicated_edit_pipe = any(
+                    k in cls_name.lower() for k in ("imageedit", "kontext", "instructpix2pix")
+                )
                 run_pipe = base_pipe
+
+                if is_dedicated_edit_pipe and not init_b64:
+                    raise RuntimeError(
+                        f"{cls_name} is an image-editing model and requires an uploaded input image. Drop or upload an image in 'Input Image (Optional Edit)' first."
+                    )
 
                 if init_b64:
                     init_img = _decode_input_image(init_b64, w, h)
-                    try:
-                        run_pipe = AutoPipelineForImage2Image.from_pipe(base_pipe)
-                    except Exception:
-                        # Fallback for pipelines like ChromaPipeline that may expose a dedicated Img2Img class
-                        cls_name = type(base_pipe).__name__
-                        i2i_name = cls_name.replace("Pipeline", "Img2ImgPipeline")
-                        if hasattr(diffusers, i2i_name):
-                            run_pipe = getattr(diffusers, i2i_name).from_pipe(base_pipe)
-                        else:
-                            raise RuntimeError(
-                                f"{cls_name} does not expose an Img2Img pipeline in this diffusers version. "
-                                f"For image editing, use AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF, FLUX.1-dev, Pony V6 XL, or Realistic Vision."
-                            )
+                    if is_dedicated_edit_pipe:
+                        run_pipe = base_pipe
+                    else:
+                        try:
+                            run_pipe = AutoPipelineForImage2Image.from_pipe(base_pipe)
+                        except Exception:
+                            i2i_name = cls_name.replace("Pipeline", "Img2ImgPipeline")
+                            if hasattr(diffusers, i2i_name):
+                                run_pipe = getattr(diffusers, i2i_name).from_pipe(base_pipe)
+                            else:
+                                raise RuntimeError(
+                                    f"{cls_name} does not expose an Img2Img pipeline in this diffusers version. "
+                                    f"For image editing, use Qwen/Qwen-Image-Edit-2509, RealVisXL V5.0, Juggernaut XL v9, FLUX.1-dev, or AtomicChat Qwen-Image."
+                                )
 
                 sig_params = inspect.signature(run_pipe.__call__).parameters
                 gen_device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -631,18 +671,34 @@ else:
                     "num_inference_steps": steps,
                     "generator": generator,
                 }
-                if "guidance_scale" in sig_params:
-                    call_kwargs["guidance_scale"] = guidance
-                if neg and "negative_prompt" in sig_params:
-                    call_kwargs["negative_prompt"] = neg
+                if "true_cfg_scale" in sig_params:
+                    # QwenImageEditPlusPipeline uses true_cfg_scale (default 4.0) + guidance_scale=1.0 + negative_prompt=" "
+                    call_kwargs["true_cfg_scale"] = guidance
+                    if "guidance_scale" in sig_params:
+                        call_kwargs["guidance_scale"] = 1.0
+                    if "negative_prompt" in sig_params:
+                        call_kwargs["negative_prompt"] = neg if neg else " "
+                else:
+                    if "guidance_scale" in sig_params:
+                        call_kwargs["guidance_scale"] = guidance
+                    if neg and "negative_prompt" in sig_params:
+                        call_kwargs["negative_prompt"] = neg
+                if "callback_on_step_end" in sig_params:
+                    def _step_cb(_pipe, step_idx, _timestep, cb_kwargs):
+                        gen_job["stage"] = f"Denoising step {step_idx + 1}/{steps}..."
+                        return cb_kwargs
+                    call_kwargs["callback_on_step_end"] = _step_cb
 
                 if init_b64:
-                    call_kwargs["image"] = init_img
-                    if "strength" in sig_params:
+                    if "qwenimageeditplus" in cls_name.lower():
+                        call_kwargs["image"] = [init_img]
+                    else:
+                        call_kwargs["image"] = init_img
+                    if "strength" in sig_params and not is_dedicated_edit_pipe:
                         call_kwargs["strength"] = strength
-                    if "width" in sig_params:
+                    if "width" in sig_params and not is_dedicated_edit_pipe:
                         call_kwargs["width"] = w
-                    if "height" in sig_params:
+                    if "height" in sig_params and not is_dedicated_edit_pipe:
                         call_kwargs["height"] = h
                 else:
                     if "width" in sig_params:
@@ -653,6 +709,12 @@ else:
                 with torch.inference_mode():
                     out = run_pipe(**call_kwargs)
                 result_img = out.images[0].convert("RGB")
+                extrema = result_img.getextrema()
+                if all(lo == 0 and hi == 0 for lo, hi in extrema):
+                    raise RuntimeError(
+                        "Output image was completely black (numerical NaN overflow, usually FP16 on a T4 GPU). "
+                        "Switch to a BF16-capable GPU like NVIDIA L4 (24 GB) or L40S (48 GB), or reload the model."
+                    )
 
             buf = io.BytesIO()
             result_img.save(buf, format="WEBP", quality=93)

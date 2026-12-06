@@ -108,6 +108,7 @@ def build_studio_image() -> modal.Image:
         .apt_install("git", "cmake", "ninja-build", "build-essential", "libgl1", "libglib2.0-0")
         .pip_install(
             "torch",
+            "torchvision",
             "transformers>=4.51.0",
             "diffusers>=0.34.0",
             "accelerate>=0.34.0",
@@ -197,8 +198,8 @@ def cmd_create(app_name: str, volume_name: str, gpu: str, spec_id: str):
         cpu=4.0,
         memory=24576,       # 24 GB system RAM so 14B/FLUX/Chroma shards & nvcc never OOM
         volumes={"/root/.cache/huggingface": vol},
-        timeout=3600,       # 1 hour max lifetime
-        idle_timeout=900,   # Auto-stop after 15 min idle to protect credits
+        timeout=7200,       # 2 hour max lifetime
+        idle_timeout=1800,  # Auto-stop after 30 min idle to protect credits
         tags={
             "app": app_name,
             "gpu": "CPU" if gpu_arg is None else gpu_arg,
@@ -243,16 +244,19 @@ def cmd_exec(sandbox_id: str, timeout_sec: int):
     except Exception:
         pass
 
-    payload_b64 = base64.b64encode(json.dumps({"code": code}).encode("utf-8")).decode("ascii")
+    payload_bytes = json.dumps({"code": code}).encode("utf-8")
     client_snippet = (
-        "import base64, urllib.request\n"
-        f"data = base64.b64decode({payload_b64!r})\n"
+        "import sys, urllib.request\n"
+        "data = sys.stdin.buffer.read()\n"
         "req = urllib.request.Request('http://127.0.0.1:8787/exec', data=data, headers={'Content-Type': 'application/json'}, method='POST')\n"
         f"with urllib.request.urlopen(req, timeout={max(15, int(timeout_sec))}) as resp:\n"
         "    print(resp.read().decode('utf-8'))\n"
     )
 
     proc = sb.exec("python3", "-c", client_snippet, timeout=max(20, int(timeout_sec) + 10))
+    proc.stdin.write(payload_bytes)
+    proc.stdin.write_eof()
+    proc.stdin.drain()
     raw_out = proc.stdout.read().strip()
     raw_err = proc.stderr.read().strip()
 

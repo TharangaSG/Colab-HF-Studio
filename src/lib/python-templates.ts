@@ -221,7 +221,8 @@ else:
                 tokenizer.pad_token = tokenizer.eos_token
 
             cuda_ok = torch.cuda.is_available()
-            bf16_ok = cuda_ok and torch.cuda.is_bf16_supported()
+            # Strictly require Ampere+ (compute capability >= 8.0) for native BF16; T4 (7.5) emulates BF16 ~20x slower!
+            bf16_ok = cuda_ok and torch.cuda.get_device_capability(0)[0] >= 8
 
             model_kwargs = {
                 "device_map": "auto" if cuda_ok else "cpu",
@@ -402,7 +403,7 @@ if hf_token:
     login(token=hf_token, add_to_git_credential=False)
 
 cuda_ok = torch.cuda.is_available()
-bf16_ok = cuda_ok and torch.cuda.is_bf16_supported()
+bf16_ok = cuda_ok and torch.cuda.get_device_capability(0)[0] >= 8
 
 model_kwargs = {
     "device_map": "auto" if cuda_ok else "cpu",
