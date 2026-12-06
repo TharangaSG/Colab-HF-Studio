@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { cliCreateSession, cliExecCode, cliListSessions } from "@/lib/colab-cli";
+import { cliCreateSession, cliExecCode, cliListSessions, isCliSessionLostError } from "@/lib/colab-cli";
 import { ColabMcpClient, isDemoResourceName, isNotFoundError, resolveCredentials } from "@/lib/colab-mcp";
 import { demoGetStatus, demoLoadModel, demoUnloadModel } from "@/lib/demo-engine";
 import { isValidHfRepoId } from "@/lib/models";
@@ -151,26 +151,39 @@ export async function POST(req: Request) {
           ? { name: body.sessionName, runtimeName: body.sessionName, sessionId: body.sessionName }
           : null;
 
-      if (!cliSession) {
+      const resolveOrCreateCli = async (ignoreProvided = false): Promise<ColabSession> => {
+        if (!ignoreProvided && body.sessionName && !body.sessionName.startsWith("runtimes/")) {
+          return { name: body.sessionName, runtimeName: body.sessionName, sessionId: body.sessionName };
+        }
         const listed = await cliListSessions();
         logs.push(listed.log);
-        cliRuntime = listed.activeRuntime;
-        cliSession = listed.activeSession;
-        if (!cliSession) {
-          if (!body.runtimeSpec) {
-            throw new Error("No active Colab CLI session. Pick a GPU and click 'Provision GPU' first.");
-          }
-          const created = await cliCreateSession(body.runtimeSpec, body.specKey);
-          logs.push(created.log);
-          cliRuntime = created.runtime;
-          cliSession = created.session;
+        if (listed.activeSession && (!ignoreProvided || listed.activeSession.name !== body.sessionName)) {
+          cliRuntime = listed.activeRuntime;
+          return listed.activeSession;
         }
-      }
+        if (!body.runtimeSpec) {
+          throw new Error("Colab session expired. Pick a GPU and click 'Provision GPU' first.");
+        }
+        const created = await cliCreateSession(body.runtimeSpec, body.specKey);
+        logs.push(created.log);
+        cliRuntime = created.runtime;
+        return created.session;
+      };
+
+      cliSession = await resolveOrCreateCli(false);
 
       const runCli = async (code: string, timeoutSec = 120) => {
-        const res = await cliExecCode(cliSession!.name, code, timeoutSec);
-        logs.push(res.log);
-        return res;
+        try {
+          const res = await cliExecCode(cliSession!.name, code, timeoutSec);
+          logs.push(res.log);
+          return res;
+        } catch (err) {
+          if (!isCliSessionLostError(err)) throw err;
+          cliSession = await resolveOrCreateCli(true);
+          const retry = await cliExecCode(cliSession.name, code, timeoutSec);
+          logs.push(retry.log);
+          return retry;
+        }
       };
 
       if (body.action === "setup_deps") {
@@ -200,7 +213,7 @@ export async function POST(req: Request) {
       }
 
       if (body.action === "load_status") {
-        const exec = await runCli(buildLoadStatusCode(), 25);
+        const exec = await runCli(buildLoadStatusCode(), 60);
         const parsed = extractSentinelJson<{
           status: string;
           stage?: string;

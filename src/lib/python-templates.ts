@@ -107,6 +107,10 @@ if cuda_available:
         vram_used_gb = round(torch.cuda.memory_allocated(0) / (1024 ** 3), 2)
 
 state = globals().get("_STUDIO_STATE", {})
+img_state = globals().get("_STUDIO_IMAGE_STATE", {})
+active_model_id = img_state.get("model_id") or state.get("model_id")
+active_model_kind = "image" if img_state.get("model_id") else ("llm" if state.get("model_id") else None)
+active_quant = img_state.get("quantization") or state.get("quantization")
 hf_cache_dir = os.path.expanduser("~/.cache/huggingface/hub")
 hf_cache_gb = None
 if os.path.isdir(hf_cache_dir):
@@ -128,8 +132,9 @@ payload = {
     "utilizationPct": utilization_pct,
     "temperatureC": temperature_c,
     "cudaAvailable": cuda_available,
-    "loadedModel": state.get("model_id"),
-    "quantization": state.get("quantization"),
+    "loadedModel": active_model_id,
+    "loadedModelKind": active_model_kind,
+    "quantization": active_quant,
     "hfCacheGb": hf_cache_gb,
 }
 print("${JSON_SENTINEL}" + json.dumps(payload))
@@ -288,6 +293,10 @@ except Exception:
 
 job = globals().get("_STUDIO_LOAD_JOB") or {"status": "idle"}
 state = globals().get("_STUDIO_STATE") or {}
+img_state = globals().get("_STUDIO_IMAGE_STATE") or {}
+active_model_id = img_state.get("model_id") or state.get("model_id")
+active_model_kind = "image" if img_state.get("model_id") else ("llm" if state.get("model_id") else None)
+active_quant = img_state.get("quantization") or state.get("quantization")
 
 gpu_name = "CPU"
 vram_used_gb = 0.0
@@ -316,16 +325,11 @@ if cuda_ok:
 hf_cache_dir = os.path.expanduser("~/.cache/huggingface/hub")
 hf_cache_gb = 0.0
 if os.path.isdir(hf_cache_dir):
-    total_bytes = 0
-    for root, _, files in os.walk(hf_cache_dir):
-        for f in files:
-            fp = os.path.join(root, f)
-            if not os.path.islink(fp):
-                try:
-                    total_bytes += os.path.getsize(fp)
-                except OSError:
-                    pass
-    hf_cache_gb = round(total_bytes / (1024 ** 3), 2)
+    try:
+        du_out = subprocess.check_output(["du", "-sb", hf_cache_dir], text=True, timeout=3).strip()
+        hf_cache_gb = round(int(du_out.split()[0]) / (1024 ** 3), 2)
+    except Exception:
+        hf_cache_gb = 0.0
 
 started_at = job.get("startedAt")
 elapsed_seconds = round(time.time() - started_at, 1) if started_at else 0
@@ -333,8 +337,9 @@ elapsed_seconds = round(time.time() - started_at, 1) if started_at else 0
 print("${JSON_SENTINEL}" + json.dumps({
     "status": job.get("status", "idle"),
     "stage": job.get("stage", ""),
-    "modelId": job.get("modelId") or state.get("model_id"),
-    "quantization": job.get("quantization") or state.get("quantization"),
+    "modelId": job.get("modelId") or active_model_id,
+    "modelKind": job.get("modelKind") or active_model_kind,
+    "quantization": job.get("quantization") or active_quant,
     "elapsedSeconds": elapsed_seconds,
     "loadSeconds": job.get("loadSeconds"),
     "error": job.get("error"),
@@ -345,8 +350,9 @@ print("${JSON_SENTINEL}" + json.dumps({
         "utilizationPct": utilization_pct,
         "temperatureC": temperature_c,
         "cudaAvailable": cuda_ok,
-        "loadedModel": state.get("model_id"),
-        "quantization": state.get("quantization"),
+        "loadedModel": active_model_id,
+        "loadedModelKind": active_model_kind,
+        "quantization": active_quant,
         "hfCacheGb": hf_cache_gb,
     },
 }))
@@ -465,12 +471,13 @@ export function buildUnloadModelCode(): string {
 import gc, json
 import torch
 
-if "_STUDIO_STATE" in globals():
-    prev = globals()["_STUDIO_STATE"]
-    for key in ("model", "tokenizer"):
-        if key in prev:
-            del prev[key]
-    globals()["_STUDIO_STATE"] = {}
+for key_name in ("_STUDIO_STATE", "_STUDIO_IMAGE_STATE"):
+    if key_name in globals():
+        prev = globals()[key_name]
+        if isinstance(prev, dict):
+            for k in list(prev.keys()):
+                prev[k] = None
+        globals()[key_name] = {}
 
 gc.collect()
 cuda_ok = torch.cuda.is_available()
@@ -484,6 +491,7 @@ vram_total = round(torch.cuda.get_device_properties(0).total_memory / (1024 ** 3
 print("${JSON_SENTINEL}" + json.dumps({
     "ok": True,
     "loadedModel": None,
+    "loadedModelKind": None,
     "quantization": None,
     "vramUsedGb": vram_used,
     "vramTotalGb": vram_total,

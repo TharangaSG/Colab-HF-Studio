@@ -1,5 +1,9 @@
 export type ConnectionMode = "cli" | "mcp" | "demo";
 
+export type ModelKind = "llm" | "image";
+
+export type ImageEngine = "diffusers" | "sdcpp-qwen-image";
+
 export type QuantizationMode = "4bit" | "8bit" | "fp16" | "bf16" | "auto";
 
 export interface ColabCredentials {
@@ -58,8 +62,57 @@ export interface GpuTelemetry {
   temperatureC?: number | null;
   cudaAvailable: boolean;
   loadedModel: string | null;
+  loadedModelKind?: ModelKind | null;
   quantization: QuantizationMode | null;
   hfCacheGb?: number | null;
+}
+
+export interface ImageModelPreset {
+  id: string;
+  name: string;
+  author: string;
+  architecture: string;
+  engine: ImageEngine;
+  minVramGb: number;
+  gated?: boolean;
+  defaultSteps: number;
+  defaultGuidance: number;
+  defaultWidth: number;
+  defaultHeight: number;
+  supportsEdit: boolean;
+  recommendedQuant: QuantizationMode;
+  description: string;
+  downloads?: number;
+}
+
+export interface ImageGenConfig {
+  prompt: string;
+  negativePrompt: string;
+  width: number;
+  height: number;
+  steps: number;
+  guidanceScale: number;
+  strength: number;
+  seed: number | null;
+}
+
+export interface GeneratedImageItem {
+  id: string;
+  prompt: string;
+  negativePrompt?: string;
+  mode: "txt2img" | "img2img";
+  modelId: string;
+  gpuName?: string;
+  width: number;
+  height: number;
+  steps: number;
+  guidanceScale: number;
+  strength?: number;
+  seed: number;
+  latencyMs: number;
+  imageDataUrl: string;
+  inputImageDataUrl?: string;
+  createdAt: string;
 }
 
 export interface HfModelPreset {

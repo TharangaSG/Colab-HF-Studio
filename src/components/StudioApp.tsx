@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Cpu,
   Download,
+  Image as ImageIcon,
   Loader2,
   Lock,
   MessageSquare,
@@ -25,18 +26,29 @@ import {
   Wrench,
   Zap,
 } from "lucide-react";
+import { ImageStudio } from "@/components/ImageStudio";
 import { SettingsModal } from "@/components/SettingsModal";
-import { CURATED_HF_MODELS, DEFAULT_RUNTIME_SPECS, isValidHfRepoId } from "@/lib/models";
+import {
+  CURATED_HF_MODELS,
+  CURATED_IMAGE_MODELS,
+  DEFAULT_RUNTIME_SPECS,
+  detectImageEngine,
+  isValidHfRepoId,
+} from "@/lib/models";
 import type {
   ChatMessage,
   ColabCredentials,
   ColabRuntime,
   ColabSession,
   ConnectionMode,
+  GeneratedImageItem,
   GenerationConfig,
   GpuTelemetry,
   HfModelPreset,
+  ImageGenConfig,
+  ImageModelPreset,
   McpLogEntry,
+  ModelKind,
   QuantizationMode,
   RuntimeSpec,
   SubscriptionInfo,
@@ -83,16 +95,19 @@ export function StudioApp() {
   const [activeSession, setActiveSession] = useState<ColabSession | null>(null);
   const [telemetry, setTelemetry] = useState<GpuTelemetry | null>(null);
 
-  // Hugging Face Model state
+  // Hugging Face Model state (LLM + Image)
+  const [modelKind, setModelKind] = useState<ModelKind>("llm");
   const [selectedModelId, setSelectedModelId] = useState<string>(CURATED_HF_MODELS[0].id);
+  const [selectedImageModelId, setSelectedImageModelId] = useState<string>(CURATED_IMAGE_MODELS[0].id);
   const [customModelInput, setCustomModelInput] = useState<string>("");
   const [hfSearchQuery, setHfSearchQuery] = useState<string>("");
   const [hfSearchResults, setHfSearchResults] = useState<HfModelPreset[]>([]);
+  const [hfImageSearchResults, setHfImageSearchResults] = useState<ImageModelPreset[]>([]);
   const [searchingHf, setSearchingHf] = useState(false);
   const [quantization, setQuantization] = useState<QuantizationMode>("4bit");
   const [trustRemoteCode, setTrustRemoteCode] = useState(false);
 
-  // Generation parameters
+  // Generation parameters (LLM)
   const [genConfig, setGenConfig] = useState<GenerationConfig>({
     systemPrompt: "You are a concise, technically accurate AI assistant running on a Google Colab GPU.",
     temperature: 0.7,
@@ -102,8 +117,22 @@ export function StudioApp() {
     doSample: true,
   });
 
+  // Image Studio state (Generate + Edit)
+  const [imageGenConfig, setImageGenConfig] = useState<ImageGenConfig>({
+    prompt: "",
+    negativePrompt: "",
+    width: CURATED_IMAGE_MODELS[0].defaultWidth,
+    height: CURATED_IMAGE_MODELS[0].defaultHeight,
+    steps: CURATED_IMAGE_MODELS[0].defaultSteps,
+    guidanceScale: CURATED_IMAGE_MODELS[0].defaultGuidance,
+    strength: 0.65,
+    seed: null,
+  });
+  const [initImageDataUrl, setInitImageDataUrl] = useState<string | null>(null);
+  const [imageGallery, setImageGallery] = useState<GeneratedImageItem[]>([]);
+
   // Chat & Workspace tabs
-  const [activeTab, setActiveTab] = useState<"chat" | "console">("chat");
+  const [activeTab, setActiveTab] = useState<"chat" | "image" | "console">("chat");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatInput, setChatInput] = useState("");
   const [mcpLogs, setMcpLogs] = useState<McpLogEntry[]>([]);
@@ -268,13 +297,20 @@ export function StudioApp() {
     e.preventDefault();
     if (!hfSearchQuery.trim()) {
       setHfSearchResults([]);
+      setHfImageSearchResults([]);
       return;
     }
     setSearchingHf(true);
     try {
-      const res = await fetch(`/api/hf/search?q=${encodeURIComponent(hfSearchQuery.trim())}`);
+      const res = await fetch(
+        `/api/hf/search?q=${encodeURIComponent(hfSearchQuery.trim())}&kind=${modelKind}`
+      );
       const data = await res.json();
-      setHfSearchResults(data.models ?? []);
+      if (modelKind === "image") {
+        setHfImageSearchResults(data.models ?? []);
+      } else {
+        setHfSearchResults(data.models ?? []);
+      }
     } catch {
       setBanner({ type: "error", text: "Could not reach Hugging Face Hub API." });
     } finally {
@@ -282,30 +318,41 @@ export function StudioApp() {
     }
   };
 
-  const effectiveModelId = customModelInput.trim() || selectedModelId;
+  const effectiveModelId =
+    customModelInput.trim() || (modelKind === "image" ? selectedImageModelId : selectedModelId);
 
   const handleLoadModel = async () => {
     if (!isValidHfRepoId(effectiveModelId)) {
       setBanner({
         type: "error",
-        text: "Enter a valid Hugging Face model repo ID like nicoboss/Qwen3-14B-Uncensored.",
+        text:
+          modelKind === "image"
+            ? "Enter a valid Hugging Face image model repo ID like lodestones/Chroma1-HD."
+            : "Enter a valid Hugging Face model repo ID like nicoboss/Qwen3-14B-Uncensored.",
       });
       return;
     }
 
     const chosenSpec = specs.find((s) => s.id === selectedSpecId);
+    const isImage = modelKind === "image";
+    const endpoint = isImage ? "/api/colab/image" : "/api/colab/model";
+    const imageEngine = isImage ? detectImageEngine(effectiveModelId) : undefined;
     let currentSessionName = activeSession?.name;
     let currentRuntimeName = activeRuntime?.name;
 
     setBanner(null);
     try {
-      // Step 1: Verify / install dependencies (ensures transformers>=4.51 for Qwen3, bitsandbytes, hf_transfer)
+      // Step 1: Verify / install dependencies
       setBusyAction(
-        currentSessionName
-          ? `Checking Colab packages (transformers, bitsandbytes, hf_transfer)...`
-          : `Provisioning ${chosenSpec?.displayName || selectedSpecId} & checking packages...`
+        isImage
+          ? imageEngine === "sdcpp-qwen-image"
+            ? "Installing/verifying stable-diffusion.cpp (sd-cli CUDA) on Colab..."
+            : "Checking Colab image packages (diffusers, transformers, bitsandbytes, hf_transfer)..."
+          : currentSessionName
+            ? "Checking Colab packages (transformers, bitsandbytes, hf_transfer)..."
+            : `Provisioning ${chosenSpec?.displayName || selectedSpecId} & checking packages...`
       );
-      const depRes = await fetch("/api/colab/model", {
+      const depRes = await fetch(endpoint, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -315,6 +362,8 @@ export function StudioApp() {
           runtimeName: currentRuntimeName,
           runtimeSpec: selectedSpecId,
           specKey: chosenSpec?.specKey,
+          modelId: effectiveModelId,
+          engine: imageEngine,
           credentials,
         }),
       });
@@ -332,7 +381,7 @@ export function StudioApp() {
 
       // Step 2: Launch non-blocking background download & load job inside Colab kernel
       setBusyAction(`Starting download of ${effectiveModelId} (${quantization}) on Colab...`);
-      const startRes = await fetch("/api/colab/model", {
+      const startRes = await fetch(endpoint, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -343,6 +392,7 @@ export function StudioApp() {
           runtimeSpec: selectedSpecId,
           specKey: chosenSpec?.specKey,
           modelId: effectiveModelId,
+          engine: imageEngine,
           quantization,
           trustRemoteCode,
           credentials,
@@ -363,6 +413,7 @@ export function StudioApp() {
       // Demo mode finishes immediately
       if (startData.status === "ready") {
         setTelemetry(startData.telemetry ?? null);
+        if (isImage) setActiveTab("image");
         setBanner({
           type: "success",
           text: `Loaded ${startData.modelId} (${startData.quantization}) in ${startData.loadSeconds ?? "?"}s · VRAM ${startData.telemetry?.vramUsedGb ?? 0}/${startData.telemetry?.vramTotalGb ?? 0} GB`,
@@ -370,45 +421,61 @@ export function StudioApp() {
         return;
       }
 
-      // Step 3: Poll Colab every 3s (short RPCs so large 14B/32B downloads never hit HTTP timeout)
-      const maxPolls = 300; // up to 15 minutes
+      // Step 3: Poll Colab every 4s (tolerates transient busy-kernel timeouts during weight load)
+      const maxPolls = 240;
+      let consecutivePollErrors = 0;
       for (let attempt = 0; attempt < maxPolls; attempt++) {
-        await new Promise((resolve) => setTimeout(resolve, 3000));
+        await new Promise((resolve) => setTimeout(resolve, 4000));
 
-        const pollRes = await fetch("/api/colab/model", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            mode,
-            action: "load_status",
-            sessionName: currentSessionName,
-            runtimeName: currentRuntimeName,
-            runtimeSpec: selectedSpecId,
-            specKey: chosenSpec?.specKey,
-            credentials,
-          }),
-        });
-        const pollData = await pollRes.json();
-        if (!pollRes.ok) {
-          throw new Error(pollData.error || "Lost connection while polling Colab load status.");
+        let pollData: Record<string, unknown>;
+        try {
+          const pollRes = await fetch(endpoint, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              mode,
+              action: "load_status",
+              sessionName: currentSessionName,
+              runtimeName: currentRuntimeName,
+              runtimeSpec: selectedSpecId,
+              specKey: chosenSpec?.specKey,
+              credentials,
+            }),
+          });
+          pollData = await pollRes.json();
+          if (!pollRes.ok) {
+            throw new Error(String(pollData.error || "Lost connection while polling Colab load status."));
+          }
+          consecutivePollErrors = 0;
+        } catch (pollErr) {
+          consecutivePollErrors += 1;
+          if (consecutivePollErrors >= 4) {
+            throw pollErr;
+          }
+          setBusyAction(
+            `Colab GPU busy loading ${effectiveModelId} weights (retry ${consecutivePollErrors}/3)...`
+          );
+          continue;
         }
 
-        if (pollData.telemetry) {
-          setTelemetry(pollData.telemetry);
+        const tel = pollData.telemetry as GpuTelemetry | null | undefined;
+        if (tel) {
+          setTelemetry(tel);
         }
 
         if (pollData.status === "ready") {
-          appendLogs(pollData.logs);
+          appendLogs(pollData.logs as McpLogEntry[] | undefined);
+          if (isImage) setActiveTab("image");
           setBanner({
             type: "success",
-            text: `Loaded ${pollData.modelId} (${pollData.quantization}) in ${pollData.loadSeconds ?? pollData.elapsedSeconds ?? "?"}s · VRAM ${pollData.telemetry?.vramUsedGb ?? 0}/${pollData.telemetry?.vramTotalGb ?? 0} GB`,
+            text: `Loaded ${pollData.modelId} (${pollData.quantization}) in ${pollData.loadSeconds ?? pollData.elapsedSeconds ?? "?"}s · VRAM ${tel?.vramUsedGb ?? 0}/${tel?.vramTotalGb ?? 0} GB`,
           });
           return;
         }
 
         if (pollData.status === "error") {
-          appendLogs(pollData.logs);
-          throw new Error(pollData.error || "Model failed to load inside Google Colab.");
+          appendLogs(pollData.logs as McpLogEntry[] | undefined);
+          throw new Error(String(pollData.error || "Model failed to load inside Google Colab."));
         }
 
         if (pollData.status === "idle" && attempt >= 1) {
@@ -418,21 +485,169 @@ export function StudioApp() {
         }
 
         const cacheStr =
-          pollData.telemetry?.hfCacheGb !== undefined && pollData.telemetry?.hfCacheGb !== null
-            ? ` · HF Cache: ${pollData.telemetry.hfCacheGb} GB`
+          tel?.hfCacheGb !== undefined && tel?.hfCacheGb !== null
+            ? ` · HF Cache: ${tel.hfCacheGb} GB`
             : "";
-        const vramStr =
-          pollData.telemetry?.vramTotalGb
-            ? ` · VRAM: ${pollData.telemetry.vramUsedGb}/${pollData.telemetry.vramTotalGb} GB`
-            : "";
+        const vramStr = tel?.vramTotalGb
+          ? ` · VRAM: ${tel.vramUsedGb}/${tel.vramTotalGb} GB`
+          : "";
         setBusyAction(
-          `${pollData.stage || `Downloading & loading ${effectiveModelId}...`} (${Math.round(pollData.elapsedSeconds ?? 0)}s${cacheStr}${vramStr})`
+          `${String(pollData.stage || `Downloading & loading ${effectiveModelId}...`)} (${Math.round(Number(pollData.elapsedSeconds ?? 0))}s${cacheStr}${vramStr})`
         );
       }
 
       throw new Error("Timed out after 15 minutes waiting for Colab model load.");
     } catch (err) {
       setBanner({ type: "error", text: err instanceof Error ? err.message : "Model load failed." });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleGenerateImage = async () => {
+    if (!imageGenConfig.prompt.trim() || busyAction) return;
+    const isEdit = Boolean(initImageDataUrl);
+    const inputSnapshot = initImageDataUrl ?? undefined;
+    const chosenSpec = specs.find((s) => s.id === selectedSpecId);
+    let currentSessionName = activeSession?.name;
+    let currentRuntimeName = activeRuntime?.name;
+
+    setBusyAction(isEdit ? "Sending image & edit prompt to Colab GPU..." : "Starting image generation on Colab GPU...");
+    setBanner(null);
+
+    try {
+      const startRes = await fetch("/api/colab/image", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          mode,
+          action: "start_generate",
+          sessionName: currentSessionName,
+          runtimeName: currentRuntimeName,
+          runtimeSpec: selectedSpecId,
+          specKey: chosenSpec?.specKey,
+          modelId: telemetry?.loadedModel || effectiveModelId,
+          config: imageGenConfig,
+          initImageBase64: initImageDataUrl,
+          credentials,
+        }),
+      });
+      const startData = await startRes.json();
+      appendLogs(startData.logs);
+      if (!startRes.ok) throw new Error(startData.error || "Image generation failed to start.");
+      if (startData.runtime) {
+        setActiveRuntime(startData.runtime);
+        currentRuntimeName = startData.runtime.name;
+      }
+      if (startData.session) {
+        setActiveSession(startData.session);
+        currentSessionName = startData.session.name;
+      }
+
+      // Demo mode finishes immediately
+      if (startData.status === "ready" && startData.imageDataUrl) {
+        const item: GeneratedImageItem = {
+          id: crypto.randomUUID(),
+          prompt: imageGenConfig.prompt,
+          negativePrompt: imageGenConfig.negativePrompt || undefined,
+          mode: isEdit ? "img2img" : "txt2img",
+          modelId: startData.modelId || telemetry?.loadedModel || effectiveModelId,
+          gpuName: startData.gpuName || telemetry?.gpuName,
+          width: startData.width || imageGenConfig.width,
+          height: startData.height || imageGenConfig.height,
+          steps: imageGenConfig.steps,
+          guidanceScale: imageGenConfig.guidanceScale,
+          strength: isEdit ? imageGenConfig.strength : undefined,
+          seed: startData.seed ?? 0,
+          latencyMs: startData.latencyMs ?? 0,
+          imageDataUrl: startData.imageDataUrl,
+          inputImageDataUrl: inputSnapshot,
+          createdAt: new Date().toISOString(),
+        };
+        setImageGallery((prev) => [item, ...prev]);
+        setBanner({ type: "success", text: `${isEdit ? "Edited" : "Generated"} image (Demo Mode).` });
+        return;
+      }
+
+      // Poll gen_status every 4 seconds (tolerates transient busy-GPU poll timeouts)
+      const maxPolls = 150;
+      let consecutiveGenErrors = 0;
+      for (let attempt = 0; attempt < maxPolls; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 4000));
+
+        let pollData: Record<string, unknown>;
+        try {
+          const pollRes = await fetch("/api/colab/image", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              mode,
+              action: "gen_status",
+              sessionName: currentSessionName,
+              runtimeName: currentRuntimeName,
+              credentials,
+            }),
+          });
+          pollData = await pollRes.json();
+          if (!pollRes.ok) throw new Error(String(pollData.error || "Lost connection while polling image generation."));
+          consecutiveGenErrors = 0;
+        } catch (pollErr) {
+          consecutiveGenErrors += 1;
+          if (consecutiveGenErrors >= 4) {
+            throw pollErr;
+          }
+          setBusyAction(`Colab GPU busy rendering image (retry ${consecutiveGenErrors}/3)...`);
+          continue;
+        }
+
+        const tel = pollData.telemetry as GpuTelemetry | null | undefined;
+        if (tel) setTelemetry(tel);
+
+        if (pollData.status === "ready" && typeof pollData.imageDataUrl === "string") {
+          appendLogs(pollData.logs as McpLogEntry[] | undefined);
+          const item: GeneratedImageItem = {
+            id: crypto.randomUUID(),
+            prompt: imageGenConfig.prompt,
+            negativePrompt: imageGenConfig.negativePrompt || undefined,
+            mode: isEdit ? "img2img" : "txt2img",
+            modelId: String(pollData.modelId || telemetry?.loadedModel || effectiveModelId),
+            gpuName: String(pollData.gpuName || telemetry?.gpuName || ""),
+            width: Number(pollData.width || imageGenConfig.width),
+            height: Number(pollData.height || imageGenConfig.height),
+            steps: imageGenConfig.steps,
+            guidanceScale: imageGenConfig.guidanceScale,
+            strength: isEdit ? imageGenConfig.strength : undefined,
+            seed: Number(pollData.seed ?? startData.seed ?? 0),
+            latencyMs: Number(pollData.latencyMs ?? Math.round(Number(pollData.elapsedSeconds ?? 0) * 1000)),
+            imageDataUrl: pollData.imageDataUrl,
+            inputImageDataUrl: inputSnapshot,
+            createdAt: new Date().toISOString(),
+          };
+          setImageGallery((prev) => [item, ...prev]);
+          setBanner({
+            type: "success",
+            text: `${isEdit ? "Edited" : "Generated"} ${item.width}×${item.height} image in ${(item.latencyMs / 1000).toFixed(1)}s (seed ${item.seed}).`,
+          });
+          return;
+        }
+
+        if (pollData.status === "error") {
+          appendLogs(pollData.logs as McpLogEntry[] | undefined);
+          throw new Error(String(pollData.error || "Image generation failed on Colab."));
+        }
+
+        if (pollData.status === "idle" && attempt >= 1) {
+          throw new Error("Colab kernel restarted during image generation (likely GPU VRAM OOM). Try a smaller resolution or 4-bit quantization.");
+        }
+
+        setBusyAction(
+          `${String(pollData.stage || (isEdit ? "Editing image on Colab GPU..." : "Generating image on Colab GPU..."))} (${Math.round(Number(pollData.elapsedSeconds ?? 0))}s)`
+        );
+      }
+
+      throw new Error("Timed out waiting for image generation.");
+    } catch (err) {
+      setBanner({ type: "error", text: err instanceof Error ? err.message : "Image generation failed." });
     } finally {
       setBusyAction(null);
     }
@@ -467,10 +682,18 @@ export function StudioApp() {
 
   const handleSetupDeps = async () => {
     const chosenSpec = specs.find((s) => s.id === selectedSpecId);
-    setBusyAction("Installing/verifying transformers, accelerate & bitsandbytes...");
+    const isImage = modelKind === "image";
+    const imageEngine = isImage ? detectImageEngine(effectiveModelId) : undefined;
+    setBusyAction(
+      isImage
+        ? imageEngine === "sdcpp-qwen-image"
+          ? "Installing stable-diffusion.cpp (sd-cli CUDA) on Colab..."
+          : "Installing/verifying diffusers, transformers & bitsandbytes on Colab..."
+        : "Installing/verifying transformers, accelerate & bitsandbytes..."
+    );
     setBanner(null);
     try {
-      const res = await fetch("/api/colab/model", {
+      const res = await fetch(isImage ? "/api/colab/image" : "/api/colab/model", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -480,6 +703,8 @@ export function StudioApp() {
           runtimeName: activeRuntime?.name,
           runtimeSpec: selectedSpecId,
           specKey: chosenSpec?.specKey,
+          modelId: effectiveModelId,
+          engine: imageEngine,
           credentials,
         }),
       });
@@ -490,7 +715,9 @@ export function StudioApp() {
       appendLogs(data.logs);
       setBanner({
         type: "success",
-        text: `Colab ready: PyTorch ${data.torch_version ?? ""} · Transformers ${data.transformers_version ?? ""}`,
+        text: isImage
+          ? `Colab Image deps ready (${data.engine === "sdcpp-qwen-image" ? "sd-cli CUDA" : `diffusers ${data.diffusers_version ?? ""}`})`
+          : `Colab ready: PyTorch ${data.torch_version ?? ""} · Transformers ${data.transformers_version ?? ""}`,
       });
     } catch (err) {
       setBanner({ type: "error", text: err instanceof Error ? err.message : "Dependency install failed." });
@@ -616,6 +843,7 @@ export function StudioApp() {
       : 0;
 
   const modelCatalog = hfSearchResults.length > 0 ? hfSearchResults : CURATED_HF_MODELS;
+  const imageModelCatalog = hfImageSearchResults.length > 0 ? hfImageSearchResults : CURATED_IMAGE_MODELS;
 
   return (
     <div className="flex min-h-screen flex-col bg-[#0b0e14] text-slate-100">
@@ -859,19 +1087,59 @@ export function StudioApp() {
 
           {/* 2. Hugging Face Model Hub & Loader */}
           <section className="rounded-2xl border border-slate-800 bg-[#141b29] p-4">
-            <div className="mb-3 flex items-center justify-between">
+            <div className="mb-2.5 flex items-center justify-between">
               <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
                 <Download className="h-4 w-4 text-amber-400" />
                 2. Hugging Face Model
               </h2>
               <button
                 type="button"
-                disabled={Boolean(busyAction) || !activeSession}
+                disabled={Boolean(busyAction)}
                 onClick={() => void handleSetupDeps()}
                 className="inline-flex items-center gap-1 text-[11px] text-slate-400 transition hover:text-amber-300 disabled:opacity-40"
               >
                 <Wrench className="h-3 w-3" />
                 Setup Deps
+              </button>
+            </div>
+
+            {/* Model Type Switcher: Text LLMs vs Image Models */}
+            <div className="mb-2.5 grid grid-cols-2 gap-1 rounded-xl border border-slate-800 bg-slate-950 p-1 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setModelKind("llm");
+                  setCustomModelInput("");
+                  setHfSearchQuery("");
+                  setHfSearchResults([]);
+                  setActiveTab("chat");
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 font-semibold transition ${
+                  modelKind === "llm"
+                    ? "bg-amber-500/20 text-amber-300"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+                Text LLMs
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setModelKind("image");
+                  setCustomModelInput("");
+                  setHfSearchQuery("");
+                  setHfImageSearchResults([]);
+                  setActiveTab("image");
+                }}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 font-semibold transition ${
+                  modelKind === "image"
+                    ? "bg-fuchsia-500/20 text-fuchsia-300"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <ImageIcon className="h-3.5 w-3.5" />
+                Image Models
               </button>
             </div>
 
@@ -886,9 +1154,16 @@ export function StudioApp() {
                 value={hfSearchQuery}
                 onChange={(e) => {
                   setHfSearchQuery(e.target.value);
-                  if (!e.target.value.trim()) setHfSearchResults([]);
+                  if (!e.target.value.trim()) {
+                    setHfSearchResults([]);
+                    setHfImageSearchResults([]);
+                  }
                 }}
-                placeholder="Search Hugging Face Hub (e.g. llama, qwen, phi)..."
+                placeholder={
+                  modelKind === "image"
+                    ? "Search HF Image models (e.g. flux, pony, sdxl, chroma)..."
+                    : "Search Hugging Face Hub (e.g. llama, qwen, phi)..."
+                }
                 className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white placeholder-slate-500 focus:border-amber-500 focus:outline-none"
               />
               <button
@@ -902,47 +1177,95 @@ export function StudioApp() {
             </form>
 
             {/* Preset / Search Results List */}
-            <div className="studio-scroll max-h-48 space-y-1.5 overflow-y-auto pr-1">
-              {modelCatalog.map((m) => {
-                const selected = !customModelInput.trim() && selectedModelId === m.id;
-                const loaded = telemetry?.loadedModel === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedModelId(m.id);
-                      setCustomModelInput("");
-                      setQuantization(m.recommendedQuant);
-                    }}
-                    className={`w-full rounded-xl border p-2 text-left transition ${
-                      selected
-                        ? "border-amber-500/80 bg-amber-500/10"
-                        : "border-slate-800 bg-slate-900/50 hover:border-slate-700"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-xs font-semibold text-white">{m.id}</span>
-                      <div className="flex shrink-0 items-center gap-1">
-                        {m.gated && (
-                          <span title="Requires HF_TOKEN" className="text-amber-400">
-                            <Lock className="h-3 w-3" />
-                          </span>
-                        )}
-                        {loaded && (
-                          <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
-                            LOADED
-                          </span>
-                        )}
-                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
-                          {m.params}
-                        </span>
-                      </div>
-                    </div>
-                    <p className="mt-0.5 line-clamp-1 text-[11px] text-slate-400">{m.description}</p>
-                  </button>
-                );
-              })}
+            <div className="studio-scroll max-h-52 space-y-1.5 overflow-y-auto pr-1">
+              {modelKind === "llm"
+                ? modelCatalog.map((m) => {
+                    const selected = !customModelInput.trim() && selectedModelId === m.id;
+                    const loaded = telemetry?.loadedModel === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedModelId(m.id);
+                          setCustomModelInput("");
+                          setQuantization(m.recommendedQuant);
+                        }}
+                        className={`w-full rounded-xl border p-2 text-left transition ${
+                          selected
+                            ? "border-amber-500/80 bg-amber-500/10"
+                            : "border-slate-800 bg-slate-900/50 hover:border-slate-700"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-xs font-semibold text-white">{m.id}</span>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {m.gated && (
+                              <span title="Requires HF_TOKEN" className="text-amber-400">
+                                <Lock className="h-3 w-3" />
+                              </span>
+                            )}
+                            {loaded && (
+                              <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                                LOADED
+                              </span>
+                            )}
+                            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                              {m.params}
+                            </span>
+                          </div>
+                        </div>
+                        <p className="mt-0.5 line-clamp-1 text-[11px] text-slate-400">{m.description}</p>
+                      </button>
+                    );
+                  })
+                : imageModelCatalog.map((m) => {
+                    const selected = !customModelInput.trim() && selectedImageModelId === m.id;
+                    const loaded = telemetry?.loadedModel === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedImageModelId(m.id);
+                          setCustomModelInput("");
+                          setQuantization(m.recommendedQuant);
+                          setImageGenConfig((prev) => ({
+                            ...prev,
+                            steps: m.defaultSteps,
+                            guidanceScale: m.defaultGuidance,
+                            width: m.defaultWidth,
+                            height: m.defaultHeight,
+                          }));
+                        }}
+                        className={`w-full rounded-xl border p-2 text-left transition ${
+                          selected
+                            ? "border-fuchsia-500/80 bg-fuchsia-500/10"
+                            : "border-slate-800 bg-slate-900/50 hover:border-slate-700"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-xs font-semibold text-white">{m.id}</span>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {m.gated && (
+                              <span title="Requires HF_TOKEN" className="text-amber-400">
+                                <Lock className="h-3 w-3" />
+                              </span>
+                            )}
+                            {loaded && (
+                              <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                                LOADED
+                              </span>
+                            )}
+                            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-fuchsia-200">
+                              {m.architecture}
+                            </span>
+                          </div>
+                        </div>
+                        <p className="mt-0.5 line-clamp-1 text-[11px] text-slate-400">{m.description}</p>
+                      </button>
+                    );
+                  })}
             </div>
 
             {/* Direct Custom HF Repo ID */}
@@ -1109,10 +1432,13 @@ export function StudioApp() {
         <main className="flex flex-col lg:h-[calc(100vh-61px)]">
           {/* Workspace Tab Header */}
           <div className="flex items-center justify-between border-b border-slate-800/90 bg-[#0d111a] px-5 py-2.5">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setActiveTab("chat")}
+                onClick={() => {
+                  setActiveTab("chat");
+                  setModelKind("llm");
+                }}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                   activeTab === "chat"
                     ? "bg-slate-800 text-white"
@@ -1120,7 +1446,22 @@ export function StudioApp() {
                 }`}
               >
                 <MessageSquare className="h-3.5 w-3.5 text-amber-400" />
-                Inference Playground
+                Chat (LLMs)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab("image");
+                  setModelKind("image");
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  activeTab === "image"
+                    ? "bg-slate-800 text-white"
+                    : "text-slate-400 hover:bg-slate-900 hover:text-slate-200"
+                }`}
+              >
+                <ImageIcon className="h-3.5 w-3.5 text-fuchsia-400" />
+                Image Studio ({imageGallery.length})
               </button>
               <button
                 type="button"
@@ -1132,7 +1473,7 @@ export function StudioApp() {
                 }`}
               >
                 <Terminal className="h-3.5 w-3.5 text-sky-400" />
-                Colab MCP Console ({mcpLogs.length})
+                Colab Console ({mcpLogs.length})
               </button>
             </div>
 
@@ -1157,7 +1498,24 @@ export function StudioApp() {
             </div>
           </div>
 
-          {activeTab === "chat" ? (
+          {activeTab === "image" ? (
+            <ImageStudio
+              loadedImageModel={
+                telemetry?.loadedModelKind === "image" || (telemetry?.loadedModel && modelKind === "image")
+                  ? telemetry.loadedModel
+                  : null
+              }
+              loadedGpuName={telemetry?.gpuName || activeRuntime?.accelerator}
+              config={imageGenConfig}
+              onConfigChange={setImageGenConfig}
+              initImageDataUrl={initImageDataUrl}
+              onInitImageChange={setInitImageDataUrl}
+              gallery={imageGallery}
+              onClearGallery={() => setImageGallery([])}
+              busyAction={busyAction}
+              onGenerate={() => void handleGenerateImage()}
+            />
+          ) : activeTab === "chat" ? (
             <>
               {/* Chat Transcript */}
               <div className="studio-scroll flex-1 space-y-4 overflow-y-auto p-5">

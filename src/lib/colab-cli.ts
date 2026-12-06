@@ -327,6 +327,17 @@ export async function cliStopSession(sessionName?: string): Promise<{ deleted: b
   };
 }
 
+export function isCliSessionLostError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    msg.includes("appears to be lost") ||
+    msg.includes("404/401") ||
+    msg.includes("session not found") ||
+    msg.includes("no active sessions") ||
+    msg.includes("no session")
+  );
+}
+
 export async function cliExecCode(
   sessionName: string,
   code: string,

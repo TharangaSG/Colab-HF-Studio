@@ -1,4 +1,4 @@
-import type { HfModelPreset, RuntimeSpec, RuntimeSpecKey } from "@/types/colab";
+import type { HfModelPreset, ImageModelPreset, RuntimeSpec, RuntimeSpecKey } from "@/types/colab";
 
 export function formatRuntimeSpecId(key: RuntimeSpecKey): string {
   return `${key.variant || "VARIANT_UNSPECIFIED"}:${key.accelerator || "NONE"}:${key.shape || "SHAPE_STANDARD"}`;
@@ -131,6 +131,109 @@ export const CURATED_HF_MODELS: HfModelPreset[] = [
     description: "Ultra-fast download & load (< 20s) for testing Colab pipelines or CPU fallback.",
   },
 ];
+
+export const CURATED_IMAGE_MODELS: ImageModelPreset[] = [
+  {
+    id: "AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF",
+    name: "Qwen-Image 2.1 Turbo Uncensored (GGUF)",
+    author: "AtomicChat",
+    architecture: "Qwen-Image 2.1 · sd.cpp",
+    engine: "sdcpp-qwen-image",
+    minVramGb: 12,
+    defaultSteps: 8,
+    defaultGuidance: 1.0,
+    defaultWidth: 1024,
+    defaultHeight: 1024,
+    supportsEdit: true,
+    recommendedQuant: "4bit",
+    description:
+      "8-step Turbo GGUF via stable-diffusion.cpp pairing AtomicChat uncensored Qwen3-VL encoder + mmproj vision editing + Turbo denoiser.",
+  },
+  {
+    id: "lodestones/Chroma1-HD",
+    name: "Chroma1-HD",
+    author: "lodestones",
+    architecture: "Chroma · Diffusers",
+    engine: "diffusers",
+    minVramGb: 12,
+    defaultSteps: 28,
+    defaultGuidance: 4.0,
+    defaultWidth: 1024,
+    defaultHeight: 1024,
+    supportsEdit: true,
+    recommendedQuant: "4bit",
+    description: "Uncensored Apache-2.0 FLUX-derived Chroma1-HD pipeline. Use 4-bit on T4/L4 or BF16 on A100.",
+  },
+  {
+    id: "black-forest-labs/FLUX.1-dev",
+    name: "FLUX.1-dev",
+    author: "black-forest-labs",
+    architecture: "FLUX.1 · Diffusers",
+    engine: "diffusers",
+    minVramGb: 12,
+    gated: true,
+    defaultSteps: 28,
+    defaultGuidance: 3.5,
+    defaultWidth: 1024,
+    defaultHeight: 1024,
+    supportsEdit: true,
+    recommendedQuant: "4bit",
+    description: "Flagship 12B flow-matching image model with txt2img & img2img editing. Requires HF_TOKEN.",
+  },
+  {
+    id: "LyliaEngine/Pony_Diffusion_V6_XL",
+    name: "Pony Diffusion V6 XL",
+    author: "LyliaEngine",
+    architecture: "SDXL · Diffusers",
+    engine: "diffusers",
+    minVramGb: 7,
+    defaultSteps: 28,
+    defaultGuidance: 7.0,
+    defaultWidth: 1024,
+    defaultHeight: 1024,
+    supportsEdit: true,
+    recommendedQuant: "fp16",
+    description: "Public Hugging Face SDXL Pony V6 XL (AstraliteHeart repo is private). Fast on T4/L4 with img2img editing.",
+  },
+  {
+    id: "SG161222/Realistic_Vision_V5.1_noVAE",
+    name: "Realistic Vision V5.1",
+    author: "SG161222",
+    architecture: "SD 1.5 · Diffusers",
+    engine: "diffusers",
+    minVramGb: 4,
+    defaultSteps: 25,
+    defaultGuidance: 7.0,
+    defaultWidth: 768,
+    defaultHeight: 768,
+    supportsEdit: true,
+    recommendedQuant: "fp16",
+    description: "Fast photorealistic SD 1.5 model with txt2img & img2img editing. Runs effortlessly on T4.",
+  },
+  {
+    id: "SG161222/Realistic_Vision_V6.0_B1_noVAE",
+    name: "Realistic Vision V6.0 B1",
+    author: "SG161222",
+    architecture: "SD 1.5 · Diffusers",
+    engine: "diffusers",
+    minVramGb: 4,
+    defaultSteps: 25,
+    defaultGuidance: 7.0,
+    defaultWidth: 768,
+    defaultHeight: 768,
+    supportsEdit: true,
+    recommendedQuant: "fp16",
+    description: "Photorealistic V6.0 B1 SD 1.5 checkpoint with txt2img & img2img editing.",
+  },
+];
+
+export function detectImageEngine(modelId: string): "diffusers" | "sdcpp-qwen-image" {
+  const lower = modelId.toLowerCase();
+  if (lower.includes("qwen-image") && lower.includes("gguf")) {
+    return "sdcpp-qwen-image";
+  }
+  return "diffusers";
+}
 
 export const DEFAULT_RUNTIME_SPECS: RuntimeSpec[] = [
   {
