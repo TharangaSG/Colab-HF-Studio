@@ -3,11 +3,12 @@ import { z } from "zod";
 import { cliCreateSession, cliExecCode, cliStopSession } from "@/lib/colab-cli";
 import { ColabMcpClient, isPreconditionError } from "@/lib/colab-mcp";
 import { demoDeleteRuntime, demoSwitchRuntime } from "@/lib/demo-engine";
+import { modalCreateSandbox, modalExecCode, modalTerminateSandbox } from "@/lib/modal-backend";
 import { buildTelemetryCode, extractSentinelJson } from "@/lib/python-templates";
 import type { GpuTelemetry, McpLogEntry } from "@/types/colab";
 
 const runtimeActionSchema = z.object({
-  mode: z.enum(["cli", "mcp", "demo"]).default("cli"),
+  mode: z.enum(["cli", "mcp", "modal", "demo"]).default("cli"),
   action: z.enum(["create", "switch", "delete", "create_session"]),
   runtimeSpec: z.string().optional(),
   specKey: z
@@ -25,6 +26,9 @@ const runtimeActionSchema = z.object({
       quotaProject: z.string().optional(),
       mcpUrl: z.string().optional(),
       hfToken: z.string().optional(),
+      modalTokenId: z.string().optional(),
+      modalTokenSecret: z.string().optional(),
+      modalAppName: z.string().optional(),
     })
     .optional(),
 });
@@ -38,6 +42,50 @@ export async function POST(req: Request) {
         return NextResponse.json(demoDeleteRuntime());
       }
       return NextResponse.json(demoSwitchRuntime(body.runtimeSpec || "VARIANT_GPU:T4:SHAPE_STANDARD"));
+    }
+
+    if (body.mode === "modal") {
+      const logs: McpLogEntry[] = [];
+      if (body.action === "delete") {
+        if (!body.currentRuntimeName) {
+          return NextResponse.json({ error: "No active Modal Sandbox to terminate." }, { status: 400 });
+        }
+        const term = await modalTerminateSandbox(body.currentRuntimeName, body.credentials);
+        logs.push(term.log);
+        return NextResponse.json({ deleted: true, logs });
+      }
+      if (!body.runtimeSpec) {
+        return NextResponse.json({ error: "runtimeSpec is required to provision a Modal GPU." }, { status: 400 });
+      }
+
+      // Spin up new Modal Sandbox first so a failure doesn't kill a working one
+      const created = await modalCreateSandbox(body.runtimeSpec, body.specKey, body.credentials);
+      logs.push(created.log);
+
+      if (body.action === "switch" && body.currentRuntimeName && body.currentRuntimeName !== created.runtime.name) {
+        try {
+          const term = await modalTerminateSandbox(body.currentRuntimeName, body.credentials);
+          logs.push(term.log);
+        } catch {
+          // Old sandbox may have already expired
+        }
+      }
+
+      let telemetry: GpuTelemetry | null = null;
+      try {
+        const tel = await modalExecCode(created.session.name, buildTelemetryCode(), body.credentials, 25);
+        logs.push(tel.log);
+        telemetry = extractSentinelJson<GpuTelemetry>(tel.stdout);
+      } catch {
+        // Optional telemetry check
+      }
+
+      return NextResponse.json({
+        runtime: created.runtime,
+        session: created.session,
+        telemetry,
+        logs,
+      });
     }
 
     if (body.mode === "cli") {

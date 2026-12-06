@@ -71,11 +71,13 @@ const QUICK_PYTHON_SNIPPETS: Array<{ label: string; code: string }> = [
 
 export function StudioApp() {
   const defaultMode: ConnectionMode =
-    process.env.NEXT_PUBLIC_DEFAULT_MODE === "mcp"
-      ? "mcp"
-      : process.env.NEXT_PUBLIC_DEFAULT_MODE === "demo"
-        ? "demo"
-        : "cli";
+    process.env.NEXT_PUBLIC_DEFAULT_MODE === "modal"
+      ? "modal"
+      : process.env.NEXT_PUBLIC_DEFAULT_MODE === "mcp"
+        ? "mcp"
+        : process.env.NEXT_PUBLIC_DEFAULT_MODE === "demo"
+          ? "demo"
+          : "cli";
 
   // Connection & settings
   const [mode, setMode] = useState<ConnectionMode>(defaultMode);
@@ -84,6 +86,9 @@ export function StudioApp() {
     oauthToken: "",
     quotaProject: "",
     hfToken: "",
+    modalTokenId: "",
+    modalTokenSecret: "",
+    modalAppName: "colab-hf-studio",
   });
   const [settingsOpen, setSettingsOpen] = useState(false);
 
@@ -158,7 +163,13 @@ export function StudioApp() {
     async (overrideMode?: ConnectionMode, overrideCreds?: ColabCredentials, sessionOverride?: string) => {
       const targetMode = overrideMode ?? mode;
       const targetCreds = overrideCreds ?? credentials;
-      setBusyAction("Syncing Colab MCP status...");
+      setBusyAction(
+        targetMode === "modal"
+          ? "Syncing Modal Cloud status..."
+          : targetMode === "demo"
+            ? "Loading Demo preview..."
+            : "Syncing Google Colab status..."
+      );
       setBanner(null);
       try {
         const res = await fetch("/api/colab/status", {
@@ -230,7 +241,13 @@ export function StudioApp() {
       return;
     }
     const label = chosenSpec?.displayName || selectedSpecId;
-    setBusyAction(isSwitch ? `Switching GPU to ${label}...` : `Provisioning ${label}...`);
+    setBusyAction(
+      mode === "modal"
+        ? `${isSwitch ? "Switching to" : "Starting"} ${label} Sandbox on Modal (first launch builds & caches CUDA image)...`
+        : isSwitch
+          ? `Switching GPU to ${label}...`
+          : `Provisioning ${label}...`
+    );
     setBanner(null);
     try {
       const res = await fetch("/api/colab/runtime", {
@@ -285,7 +302,13 @@ export function StudioApp() {
       setActiveSession(null);
       setTelemetry(null);
       appendLogs(data.logs);
-      setBanner({ type: "info", text: "Colab runtime terminated. Compute unit billing stopped." });
+      setBanner({
+        type: "info",
+        text:
+          mode === "modal"
+            ? "Modal Sandbox terminated. Per-second GPU billing stopped (HF cache Volume preserved)."
+            : "Colab runtime terminated. Compute unit billing stopped.",
+      });
     } catch (err) {
       setBanner({ type: "error", text: err instanceof Error ? err.message : "Failed to terminate runtime." });
     } finally {
@@ -855,19 +878,25 @@ export function StudioApp() {
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <span className="text-base font-bold tracking-tight text-white">Colab HF Studio</span>
-              <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-300">
-                Colab MCP
+              <span className="text-base font-bold tracking-tight text-white">HF GPU Studio</span>
+              <span
+                className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                  mode === "modal"
+                    ? "border-lime-400/50 bg-lime-500/15 text-lime-300"
+                    : "border-amber-500/40 bg-amber-500/10 text-amber-300"
+                }`}
+              >
+                {mode === "modal" ? "Modal Cloud" : mode === "demo" ? "Demo" : "Google Colab"}
               </span>
             </div>
             <p className="text-xs text-slate-400">
-              Download &amp; run Hugging Face models on Google Colab GPU compute
+              Run Hugging Face LLMs &amp; Image models on Google Colab or Modal GPUs
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {/* Quick Mode Switcher */}
+          {/* Platform & Backend Switcher */}
           <div className="flex items-center rounded-lg border border-slate-700/80 bg-slate-900 p-0.5 text-xs">
             <button
               type="button"
@@ -876,7 +905,7 @@ export function StudioApp() {
                 mode === "cli" ? "bg-emerald-500/20 text-emerald-300" : "text-slate-400 hover:text-slate-200"
               }`}
             >
-              Colab Direct (CLI)
+              Colab (CLI)
             </button>
             <button
               type="button"
@@ -885,7 +914,16 @@ export function StudioApp() {
                 mode === "mcp" ? "bg-amber-500/20 text-amber-300" : "text-slate-400 hover:text-slate-200"
               }`}
             >
-              Hosted MCP
+              Colab (MCP)
+            </button>
+            <button
+              type="button"
+              onClick={() => switchMode("modal")}
+              className={`rounded-md px-2.5 py-1 font-semibold transition ${
+                mode === "modal" ? "bg-lime-500/20 text-lime-300" : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              Modal
             </button>
             <button
               type="button"
@@ -931,7 +969,7 @@ export function StudioApp() {
             className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-amber-400"
           >
             <Settings className="h-3.5 w-3.5" />
-            MCP Settings
+            Settings
           </button>
         </div>
       </header>
@@ -975,15 +1013,15 @@ export function StudioApp() {
       <div className="grid flex-1 grid-cols-1 lg:grid-cols-[380px_1fr]">
         {/* Left Sidebar: GPU Switcher + HF Model Loader + Generation Settings */}
         <aside className="studio-scroll flex flex-col gap-5 border-b border-slate-800/90 bg-[#101520] p-4 lg:h-[calc(100vh-61px)] lg:overflow-y-auto lg:border-r lg:border-b-0">
-          {/* 1. Google Colab GPU Compute Unit */}
+          {/* 1. Cloud Compute & GPU (Google Colab / Modal) */}
           <section className="rounded-2xl border border-slate-800 bg-[#141b29] p-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
-                <Zap className="h-4 w-4 text-amber-400" />
-                1. Colab Compute &amp; GPU
+                <Zap className={`h-4 w-4 ${mode === "modal" ? "text-lime-400" : "text-amber-400"}`} />
+                1. {mode === "modal" ? "Modal Compute & GPU" : "Colab Compute & GPU"}
               </h2>
               <span className="text-[11px] text-slate-400">
-                {subscription?.tier ?? "Google Colab"}
+                {subscription?.tier ?? (mode === "modal" ? "Modal Cloud" : "Google Colab")}
               </span>
             </div>
 
@@ -1473,7 +1511,7 @@ export function StudioApp() {
                 }`}
               >
                 <Terminal className="h-3.5 w-3.5 text-sky-400" />
-                Colab Console ({mcpLogs.length})
+                {mode === "modal" ? "Modal Console" : "Colab Console"} ({mcpLogs.length})
               </button>
             </div>
 

@@ -10,12 +10,13 @@ import {
   buildStartGenerateImageCode,
   buildStartLoadImageModelCode,
 } from "@/lib/image-templates";
+import { isModalSandboxLostError, modalCreateSandbox, modalExecCode, modalGetStatus } from "@/lib/modal-backend";
 import { detectImageEngine, isValidHfRepoId } from "@/lib/models";
 import { buildLoadStatusCode, extractSentinelJson } from "@/lib/python-templates";
 import type { ColabRuntime, ColabSession, GpuTelemetry, McpLogEntry, RuntimeSpecKey } from "@/types/colab";
 
 const imageActionSchema = z.object({
-  mode: z.enum(["cli", "mcp", "demo"]).default("cli"),
+  mode: z.enum(["cli", "mcp", "modal", "demo"]).default("cli"),
   action: z.enum(["setup_deps", "start_load", "load_status", "start_generate", "gen_status"]),
   sessionName: z.string().optional(),
   runtimeName: z.string().optional(),
@@ -49,6 +50,9 @@ const imageActionSchema = z.object({
       quotaProject: z.string().optional(),
       mcpUrl: z.string().optional(),
       hfToken: z.string().optional(),
+      modalTokenId: z.string().optional(),
+      modalTokenSecret: z.string().optional(),
+      modalAppName: z.string().optional(),
     })
     .optional(),
 });
@@ -205,6 +209,42 @@ export async function POST(req: Request) {
     let sessionOut: ColabSession | undefined;
 
     const executeOnColab = async (code: string, timeoutSec = 180): Promise<{ stdout: string; stderr: string }> => {
+      if (body.mode === "modal") {
+        const resolveOrCreateModal = async (ignoreProvided = false): Promise<ColabSession> => {
+          if (!ignoreProvided && body.sessionName && body.sessionName.startsWith("sb-")) {
+            return { name: body.sessionName, runtimeName: body.sessionName, sessionId: body.sessionName };
+          }
+          const st = await modalGetStatus(body.credentials);
+          logs.push(st.log);
+          if (st.activeSession && (!ignoreProvided || st.activeSession.name !== body.sessionName)) {
+            runtimeOut = st.activeRuntime ?? undefined;
+            return st.activeSession;
+          }
+          if (!body.runtimeSpec) {
+            throw new Error("No active Modal Sandbox. Pick a Modal GPU and click 'Provision GPU' first.");
+          }
+          const created = await modalCreateSandbox(body.runtimeSpec, body.specKey, body.credentials);
+          logs.push(created.log);
+          runtimeOut = created.runtime;
+          return created.session;
+        };
+
+        let modalSess = await resolveOrCreateModal(false);
+        sessionOut = modalSess;
+        try {
+          const res = await modalExecCode(modalSess.name, code, body.credentials, timeoutSec);
+          logs.push(res.log);
+          return { stdout: res.stdout, stderr: res.stderr };
+        } catch (err) {
+          if (!isModalSandboxLostError(err)) throw err;
+          modalSess = await resolveOrCreateModal(true);
+          sessionOut = modalSess;
+          const retryRes = await modalExecCode(modalSess.name, code, body.credentials, timeoutSec);
+          logs.push(retryRes.log);
+          return { stdout: retryRes.stdout, stderr: retryRes.stderr };
+        }
+      }
+
       if (body.mode === "cli") {
         const resolveOrCreateCliSession = async (ignoreProvided = false): Promise<ColabSession> => {
           if (!ignoreProvided && body.sessionName && !body.sessionName.startsWith("runtimes/")) {

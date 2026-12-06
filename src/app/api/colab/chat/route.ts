@@ -3,10 +3,11 @@ import { z } from "zod";
 import { cliExecCode } from "@/lib/colab-cli";
 import { ColabMcpClient } from "@/lib/colab-mcp";
 import { demoChat } from "@/lib/demo-engine";
+import { modalExecCode } from "@/lib/modal-backend";
 import { buildChatInferenceCode, extractSentinelJson } from "@/lib/python-templates";
 
 const chatSchema = z.object({
-  mode: z.enum(["cli", "mcp", "demo"]).default("cli"),
+  mode: z.enum(["cli", "mcp", "modal", "demo"]).default("cli"),
   sessionName: z.string().optional(),
   messages: z.array(
     z.object({
@@ -15,7 +16,7 @@ const chatSchema = z.object({
     })
   ),
   config: z.object({
-    systemPrompt: z.string().default("You are a helpful AI assistant running on Google Colab."),
+    systemPrompt: z.string().default("You are a helpful AI assistant running on a cloud GPU."),
     temperature: z.number().min(0).max(2).default(0.7),
     topP: z.number().min(0.05).max(1).default(0.9),
     maxNewTokens: z.number().int().min(16).max(4096).default(512),
@@ -28,6 +29,9 @@ const chatSchema = z.object({
       quotaProject: z.string().optional(),
       mcpUrl: z.string().optional(),
       hfToken: z.string().optional(),
+      modalTokenId: z.string().optional(),
+      modalTokenSecret: z.string().optional(),
+      modalAppName: z.string().optional(),
     })
     .optional(),
 });
@@ -60,12 +64,17 @@ export async function POST(req: Request) {
     });
 
     const exec =
-      body.mode === "cli"
+      body.mode === "modal"
         ? await (async () => {
-            const r = await cliExecCode(body.sessionName!, code, 180);
+            const r = await modalExecCode(body.sessionName!, code, body.credentials, 180);
             return { data: { stdout: r.stdout, stderr: r.stderr }, log: r.log };
           })()
-        : await new ColabMcpClient(body.credentials).executeCode(body.sessionName, code, 180000);
+        : body.mode === "cli"
+          ? await (async () => {
+              const r = await cliExecCode(body.sessionName!, code, 180);
+              return { data: { stdout: r.stdout, stderr: r.stderr }, log: r.log };
+            })()
+          : await new ColabMcpClient(body.credentials).executeCode(body.sessionName, code, 180000);
     const parsed = extractSentinelJson<{
       ok: boolean;
       reply?: string;

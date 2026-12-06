@@ -3,6 +3,7 @@ import { z } from "zod";
 import { cliCreateSession, cliExecCode, cliListSessions, isCliSessionLostError } from "@/lib/colab-cli";
 import { ColabMcpClient, isDemoResourceName, isNotFoundError, resolveCredentials } from "@/lib/colab-mcp";
 import { demoGetStatus, demoLoadModel, demoUnloadModel } from "@/lib/demo-engine";
+import { isModalSandboxLostError, modalCreateSandbox, modalExecCode, modalGetStatus } from "@/lib/modal-backend";
 import { isValidHfRepoId } from "@/lib/models";
 import {
   buildLoadModelCode,
@@ -16,7 +17,7 @@ import {
 import type { ColabRuntime, ColabSession, GpuTelemetry, McpLogEntry, RuntimeSpecKey } from "@/types/colab";
 
 const modelActionSchema = z.object({
-  mode: z.enum(["cli", "mcp", "demo"]).default("cli"),
+  mode: z.enum(["cli", "mcp", "modal", "demo"]).default("cli"),
   action: z.enum(["setup_deps", "load", "start_load", "load_status", "unload", "telemetry"]),
   sessionName: z.string().optional(),
   runtimeName: z.string().optional(),
@@ -37,6 +38,9 @@ const modelActionSchema = z.object({
       quotaProject: z.string().optional(),
       mcpUrl: z.string().optional(),
       hfToken: z.string().optional(),
+      modalTokenId: z.string().optional(),
+      modalTokenSecret: z.string().optional(),
+      modalAppName: z.string().optional(),
     })
     .optional(),
 });
@@ -144,16 +148,33 @@ export async function POST(req: Request) {
     const resolved = resolveCredentials(body.credentials);
     const logs: McpLogEntry[] = [];
 
-    if (body.mode === "cli") {
+    if (body.mode === "cli" || body.mode === "modal") {
+      const isModal = body.mode === "modal";
       let cliRuntime: ColabRuntime | null = null;
-      let cliSession: ColabSession | null =
-        body.sessionName && !body.sessionName.startsWith("runtimes/")
-          ? { name: body.sessionName, runtimeName: body.sessionName, sessionId: body.sessionName }
-          : null;
+      let cliSession: ColabSession | null = null;
 
-      const resolveOrCreateCli = async (ignoreProvided = false): Promise<ColabSession> => {
-        if (!ignoreProvided && body.sessionName && !body.sessionName.startsWith("runtimes/")) {
+      const resolveOrCreate = async (ignoreProvided = false): Promise<ColabSession> => {
+        if (
+          !ignoreProvided &&
+          body.sessionName &&
+          (isModal ? body.sessionName.startsWith("sb-") : !body.sessionName.startsWith("runtimes/") && !body.sessionName.startsWith("sb-"))
+        ) {
           return { name: body.sessionName, runtimeName: body.sessionName, sessionId: body.sessionName };
+        }
+        if (isModal) {
+          const st = await modalGetStatus(body.credentials);
+          logs.push(st.log);
+          if (st.activeSession && (!ignoreProvided || st.activeSession.name !== body.sessionName)) {
+            cliRuntime = st.activeRuntime;
+            return st.activeSession;
+          }
+          if (!body.runtimeSpec) {
+            throw new Error("Modal Sandbox expired. Pick a GPU and click 'Provision GPU' first.");
+          }
+          const created = await modalCreateSandbox(body.runtimeSpec, body.specKey, body.credentials);
+          logs.push(created.log);
+          cliRuntime = created.runtime;
+          return created.session;
         }
         const listed = await cliListSessions();
         logs.push(listed.log);
@@ -170,17 +191,20 @@ export async function POST(req: Request) {
         return created.session;
       };
 
-      cliSession = await resolveOrCreateCli(false);
+      cliSession = await resolveOrCreate(false);
 
       const runCli = async (code: string, timeoutSec = 120) => {
+        const execFn = (sid: string) =>
+          isModal ? modalExecCode(sid, code, body.credentials, timeoutSec) : cliExecCode(sid, code, timeoutSec);
         try {
-          const res = await cliExecCode(cliSession!.name, code, timeoutSec);
+          const res = await execFn(cliSession!.name);
           logs.push(res.log);
           return res;
         } catch (err) {
-          if (!isCliSessionLostError(err)) throw err;
-          cliSession = await resolveOrCreateCli(true);
-          const retry = await cliExecCode(cliSession.name, code, timeoutSec);
+          const isLost = isModal ? isModalSandboxLostError(err) : isCliSessionLostError(err);
+          if (!isLost) throw err;
+          cliSession = await resolveOrCreate(true);
+          const retry = await execFn(cliSession.name);
           logs.push(retry.log);
           return retry;
         }

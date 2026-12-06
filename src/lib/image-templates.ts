@@ -170,17 +170,33 @@ else:
                 login(token=hf_token, add_to_git_credential=False)
 
             if engine == "sdcpp-qwen-image":
-                import shutil, subprocess
+                import re, shutil, subprocess
                 from huggingface_hub import hf_hub_download
+
+                use_cuda = torch.cuda.is_available()
+                cuda_arch = ""
+                if use_cuda:
+                    major, minor = torch.cuda.get_device_capability(0)
+                    cuda_arch = f"{major}{minor}"
+
+                arch_tag = f"sm{cuda_arch}" if use_cuda else "cpu"
+                # Persist compiled sd-cli inside HF cache (lives on Modal persistent Volume!)
+                cache_bin_dir = os.path.expanduser("~/.cache/huggingface/sdcpp")
+                os.makedirs(cache_bin_dir, exist_ok=True)
+                sd_bin_cached = os.path.join(cache_bin_dir, f"sd-cli-{arch_tag}")
 
                 sd_dir = "/content/sdcpp"
                 os.makedirs(sd_dir, exist_ok=True)
-                sd_bin_target = os.path.join(sd_dir, "sd-cli")
+                sd_bin_target = os.path.join(sd_dir, f"sd-cli-{arch_tag}")
+
+                if not os.path.isfile(sd_bin_target) and os.path.isfile(sd_bin_cached):
+                    shutil.copy2(sd_bin_cached, sd_bin_target)
+                    os.chmod(sd_bin_target, os.stat(sd_bin_target).st_mode | stat.S_IEXEC)
 
                 if not os.path.isfile(sd_bin_target):
                     src_dir = os.path.join(sd_dir, "repo")
                     if not os.path.isdir(src_dir):
-                        job["stage"] = "Cloning stable-diffusion.cpp on Colab..."
+                        job["stage"] = "Cloning stable-diffusion.cpp..."
                         clone_res = subprocess.run(
                             ["git", "clone", "--recursive", "--depth", "1", "--shallow-submodules", "https://github.com/leejet/stable-diffusion.cpp.git", src_dir],
                             capture_output=True,
@@ -191,30 +207,58 @@ else:
                             raise RuntimeError(f"git clone stable-diffusion.cpp failed:\\n{(clone_res.stderr or clone_res.stdout)[-600:]}")
 
                     build_dir = os.path.join(src_dir, "build")
-                    use_cuda = torch.cuda.is_available()
-                    job["stage"] = "Configuring CMake for CUDA sd-cli..." if use_cuda else "Configuring CMake for CPU sd-cli..."
+                    if os.path.isdir(build_dir):
+                        shutil.rmtree(build_dir, ignore_errors=True)
+
+                    job["stage"] = f"Configuring CMake for CUDA sd-cli ({arch_tag})..." if use_cuda else "Configuring CMake for CPU sd-cli..."
                     cmake_args = [
                         "cmake", "-S", src_dir, "-B", build_dir,
                         "-DCMAKE_BUILD_TYPE=Release",
                         "-DSD_BUILD_EXAMPLES=ON",
                         "-DSD_OPENSSL=OFF",
+                        "-DGGML_CUDA_FA_ALL_QUANTS=OFF",
                     ]
+                    if shutil.which("ninja"):
+                        cmake_args.extend(["-G", "Ninja"])
                     if use_cuda:
-                        cmake_args.extend(["-DSD_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=native"])
+                        cmake_args.extend(["-DSD_CUDA=ON", f"-DCMAKE_CUDA_ARCHITECTURES={cuda_arch}"])
+
                     cfg_res = subprocess.run(cmake_args, capture_output=True, text=True, timeout=180)
                     if cfg_res.returncode != 0:
                         raise RuntimeError(f"CMake configure failed:\\n{(cfg_res.stderr or cfg_res.stdout)[-700:]}")
 
-                    cpus = str(max(2, os.cpu_count() or 2))
-                    job["stage"] = f"Compiling CUDA sd-cli on Colab ({cpus} threads, one-time per runtime)..."
-                    bld_res = subprocess.run(
-                        ["cmake", "--build", build_dir, "--target", "sd-cli", "-j", cpus],
-                        capture_output=True,
+                    # Cap parallel nvcc jobs to <= 4 so host core count (e.g. 17+) never causes RAM thrashing
+                    try:
+                        avail_cpus = len(os.sched_getaffinity(0))
+                    except Exception:
+                        avail_cpus = os.cpu_count() or 2
+                    jobs = str(min(4, max(2, avail_cpus)))
+
+                    job["stage"] = f"Compiling CUDA sd-cli ({arch_tag}, {jobs} parallel jobs — cached after first build)..."
+                    proc = subprocess.Popen(
+                        ["cmake", "--build", build_dir, "--target", "sd-cli", "-j", jobs],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
                         text=True,
-                        timeout=600,
                     )
-                    if bld_res.returncode != 0:
-                        raise RuntimeError(f"Building sd-cli failed:\\n{(bld_res.stderr or bld_res.stdout)[-700:]}")
+                    tail_lines = []
+                    build_deadline = time.time() + 1200
+                    assert proc.stdout is not None
+                    for line in proc.stdout:
+                        clean = line.strip()
+                        if clean:
+                            tail_lines.append(clean)
+                            if len(tail_lines) > 40:
+                                tail_lines.pop(0)
+                            m = re.search(r"\\[\\s*(\\d+\\s*/\\s*\\d+|\\d+%)\\]", clean)
+                            if m:
+                                job["stage"] = f"Compiling CUDA sd-cli ({arch_tag}) {m.group(0)}..."
+                        if time.time() > build_deadline:
+                            proc.kill()
+                            raise RuntimeError("Compiling sd-cli exceeded 20 minutes.")
+                    ret = proc.wait(timeout=30)
+                    if ret != 0:
+                        raise RuntimeError("Building sd-cli failed:\\n" + "\\n".join(tail_lines[-20:]))
 
                     built_bin = None
                     for root, _, files in os.walk(build_dir):
@@ -225,6 +269,11 @@ else:
                         raise RuntimeError("sd-cli binary was not found after cmake build.")
                     shutil.copy2(built_bin, sd_bin_target)
                     os.chmod(sd_bin_target, os.stat(sd_bin_target).st_mode | stat.S_IEXEC)
+                    try:
+                        shutil.copy2(sd_bin_target, sd_bin_cached)
+                        os.chmod(sd_bin_cached, os.stat(sd_bin_cached).st_mode | stat.S_IEXEC)
+                    except Exception:
+                        pass
 
                 sd_bin = sd_bin_target
 

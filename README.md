@@ -91,6 +91,27 @@ Open [http://localhost:3000](http://localhost:3000). By default, the app starts 
 
 ---
 
+## Optional: Run on Modal Cloud (`modal.com`)
+
+You can switch between **Google Colab** and **Modal** right in the top bar (or **Settings**). Modal gives you on-demand **T4, L4, A10G, L40S (48 GB), A100 (40/80 GB), H100 (80 GB), and H200 (141 GB)** GPUs with a persistent Hugging Face cache Volume (`colab-hf-studio-cache`) so model weights survive GPU switches, plus a 15-minute idle auto-stop to protect your credits.
+
+1. **Authenticate Modal** (choose either method):
+   - **Option A (one-command browser login — saves `~/.modal.toml`)**:
+     ```bash
+     bash scripts/setup-modal-auth.sh
+     ```
+   - **Option B (API tokens in `.env.local` or the UI Settings modal)**:
+     Create a token at [https://modal.com/settings/tokens](https://modal.com/settings/tokens) and set:
+     ```env
+     MODAL_TOKEN_ID=ak-...
+     MODAL_TOKEN_SECRET=as-...
+     ```
+2. Switch the top-bar toggle to **Modal**, pick any Modal GPU (e.g. **Modal NVIDIA L4** or **Modal NVIDIA L40S**), and click **Provision GPU**.
+   *(The first launch builds and permanently caches the CUDA + PyTorch + Diffusers + Transformers image on Modal (~1–2 min once); subsequent launches start in ~5–15 seconds.)*
+3. Use the exact same **Text LLMs (Chat)**, **Image Studio (Generate & Edit)**, and **Console** tabs.
+
+---
+
 ## Optional: Local Browser-Bridged Colab MCP (`colab-mcp`)
 
 A ready-to-use `.mcp.json` is included at the project root for connecting IDE AI agents (Claude Code, Gemini CLI, etc.) to either:

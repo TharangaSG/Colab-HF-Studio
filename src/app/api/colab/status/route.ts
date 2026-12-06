@@ -3,11 +3,12 @@ import { z } from "zod";
 import { CLI_RUNTIME_SPECS, cliExecCode, cliGetUsage, cliListSessions } from "@/lib/colab-cli";
 import { ColabMcpClient, isDemoResourceName } from "@/lib/colab-mcp";
 import { demoGetStatus } from "@/lib/demo-engine";
+import { modalExecCode, modalGetStatus } from "@/lib/modal-backend";
 import { buildTelemetryCode, extractSentinelJson } from "@/lib/python-templates";
 import type { ColabSession, GpuTelemetry, McpLogEntry } from "@/types/colab";
 
 const statusSchema = z.object({
-  mode: z.enum(["cli", "mcp", "demo"]).default("cli"),
+  mode: z.enum(["cli", "mcp", "modal", "demo"]).default("cli"),
   sessionName: z.string().optional(),
   credentials: z
     .object({
@@ -15,6 +16,9 @@ const statusSchema = z.object({
       quotaProject: z.string().optional(),
       mcpUrl: z.string().optional(),
       hfToken: z.string().optional(),
+      modalTokenId: z.string().optional(),
+      modalTokenSecret: z.string().optional(),
+      modalAppName: z.string().optional(),
     })
     .optional(),
 });
@@ -25,6 +29,33 @@ export async function POST(req: Request) {
 
     if (body.mode === "demo") {
       return NextResponse.json(demoGetStatus());
+    }
+
+    if (body.mode === "modal") {
+      const logs: McpLogEntry[] = [];
+      const st = await modalGetStatus(body.credentials);
+      logs.push(st.log);
+
+      let telemetry: GpuTelemetry | null = null;
+      if (st.activeSession) {
+        try {
+          const exec = await modalExecCode(st.activeSession.name, buildTelemetryCode(), body.credentials, 15);
+          logs.push(exec.log);
+          telemetry = extractSentinelJson<GpuTelemetry>(exec.stdout);
+        } catch {
+          // Busy kernel or warming up; don't block Sync
+        }
+      }
+
+      return NextResponse.json({
+        subscription: st.subscription,
+        specs: st.specs,
+        runtimes: st.runtimes,
+        activeRuntime: st.activeRuntime,
+        activeSession: st.activeSession,
+        telemetry,
+        logs,
+      });
     }
 
     if (body.mode === "cli") {

@@ -3,9 +3,10 @@ import { z } from "zod";
 import { cliExecCode } from "@/lib/colab-cli";
 import { ColabMcpClient } from "@/lib/colab-mcp";
 import { demoExecCode } from "@/lib/demo-engine";
+import { modalExecCode } from "@/lib/modal-backend";
 
 const execSchema = z.object({
-  mode: z.enum(["cli", "mcp", "demo"]).default("cli"),
+  mode: z.enum(["cli", "mcp", "modal", "demo"]).default("cli"),
   action: z.enum(["execute_code", "list_tools"]).default("execute_code"),
   sessionName: z.string().optional(),
   code: z.string().optional(),
@@ -15,6 +16,9 @@ const execSchema = z.object({
       quotaProject: z.string().optional(),
       mcpUrl: z.string().optional(),
       hfToken: z.string().optional(),
+      modalTokenId: z.string().optional(),
+      modalTokenSecret: z.string().optional(),
+      modalAppName: z.string().optional(),
     })
     .optional(),
 });
@@ -39,6 +43,28 @@ export async function POST(req: Request) {
         });
       }
       return NextResponse.json(demoExecCode(body.code ?? ""));
+    }
+
+    if (body.mode === "modal") {
+      if (body.action === "list_tools") {
+        return NextResponse.json({
+          tools: [
+            { name: "modal:status", description: "List active Modal GPU Sandboxes in your app" },
+            { name: "modal:create_sandbox", description: "Provision T4/L4/A10G/L40S/A100/H100/H200 Sandbox with HF Volume" },
+            { name: "modal:exec", description: "Execute Python inside persistent Modal GPU kernel server" },
+            { name: "modal:terminate_sandbox", description: "Terminate Modal Sandbox and stop per-second billing" },
+          ],
+          logs: [],
+        });
+      }
+      if (!body.sessionName) {
+        return NextResponse.json({ error: "No active Modal Sandbox. Provision a GPU first." }, { status: 400 });
+      }
+      if (!body.code?.trim()) {
+        return NextResponse.json({ error: "Python code cannot be empty." }, { status: 400 });
+      }
+      const res = await modalExecCode(body.sessionName, body.code, body.credentials, 120);
+      return NextResponse.json({ stdout: res.stdout, stderr: res.stderr, logs: [res.log] });
     }
 
     if (body.mode === "cli") {

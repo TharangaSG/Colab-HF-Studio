@@ -1,4 +1,6 @@
-export type ConnectionMode = "cli" | "mcp" | "demo";
+export type ConnectionMode = "cli" | "mcp" | "modal" | "demo";
+
+export type ComputePlatform = "colab" | "modal";
 
 export type ModelKind = "llm" | "image";
 
@@ -11,6 +13,9 @@ export interface ColabCredentials {
   quotaProject?: string;
   mcpUrl?: string;
   hfToken?: string;
+  modalTokenId?: string;
+  modalTokenSecret?: string;
+  modalAppName?: string;
 }
 
 export interface RuntimeSpecKey {
