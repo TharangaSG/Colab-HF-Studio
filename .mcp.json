@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "colab-hosted": {
+      "type": "http",
+      "url": "https://colaboratory.googleapis.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${COLAB_OAUTH_TOKEN}",
+        "x-goog-user-project": "${COLAB_QUOTA_PROJECT}"
+      }
+    },
+    "colab-browser-bridge": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["git+https://github.com/googlecolab/colab-mcp"],
+      "timeout": 30000
+    }
+  }
+}

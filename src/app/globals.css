@@ -1,0 +1,100 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --brand-accent: #f59e0b;
+  --brand-accent-strong: #fbbf24;
+  --surface-bg: #0b0e14;
+  --surface-panel: #121722;
+  --surface-elevated: #181f2e;
+  --surface-border: #263044;
+  --scrollbar-track: #0f141e;
+  --scrollbar-thumb: #3b4963;
+
+  accent-color: var(--brand-accent);
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+html,
+body {
+  background-color: var(--surface-bg);
+  color: #e6edf7;
+  min-height: 100%;
+}
+
+/* Native <dialog> modal scroll containment (Modern Web Guidance) */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background-color: rgba(4, 7, 13, 0.72);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Legacy scrollbar fallback for browsers without scrollbar-color */
+@supports not (scrollbar-color: auto) {
+  .studio-scroll {
+    scrollbar-width: auto;
+  }
+  .studio-scroll::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  .studio-scroll::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 6px;
+  }
+  .studio-scroll::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+/* Fallback for browsers without native accent-color on range & progress */
+@supports not (accent-color: #f59e0b) {
+  input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    background: transparent;
+  }
+  input[type="range"]::-webkit-slider-runnable-track {
+    height: 6px;
+    background: #334155;
+    border-radius: 4px;
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 9999px;
+    background: var(--brand-accent);
+    margin-top: -4px;
+    cursor: pointer;
+  }
+  progress {
+    -webkit-appearance: none;
+    appearance: none;
+    border: none;
+    height: 8px;
+    border-radius: 9999px;
+    background: #1e293b;
+  }
+  progress::-webkit-progress-bar {
+    background: #1e293b;
+    border-radius: 9999px;
+  }
+  progress::-webkit-progress-value {
+    background: var(--brand-accent);
+    border-radius: 9999px;
+  }
+}
+
+.studio-progress {
+  width: 100%;
+  height: 8px;
+  border-radius: 9999px;
+  overflow: hidden;
+}
